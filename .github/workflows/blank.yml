@@ -1,0 +1,326 @@
+name: build
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: current
+      - name: Projekt erzeugen
+        run: |
+          set -e
+          mkdir -p src/main/java/dev/safeanchor src/main/resources/assets/safeanchor/lang
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  maven { name = 'Fabric'; url = 'https://maven.fabricmc.net/' }
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'fabric-loom' version '1.15-SNAPSHOT'
+              id 'maven-publish'
+          }
+
+          version = project.mod_version
+          group = project.maven_group
+
+          base {
+              archivesName = project.archives_base_name
+          }
+
+          dependencies {
+              minecraft "com.mojang:minecraft:${project.minecraft_version}"
+              mappings loom.officialMojangMappings()
+              modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+              modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+          }
+
+          processResources {
+              inputs.property "version", project.version
+              filesMatching("fabric.mod.json") {
+                  expand "version": project.version
+              }
+          }
+
+          tasks.withType(JavaCompile).configureEach {
+              it.options.release = 21
+          }
+
+          java {
+              withSourcesJar()
+              sourceCompatibility = JavaVersion.VERSION_21
+              targetCompatibility = JavaVersion.VERSION_21
+          }
+          EOF
+          cat > src/main/resources/fabric.mod.json <<'EOF'
+          {
+            "schemaVersion": 1,
+            "id": "safeanchor",
+            "version": "${version}",
+            "name": "Safe Anchor",
+            "description": "Fuehrt per Keybind automatisch einen Safe Anchor aus.",
+            "license": "MIT",
+            "environment": "client",
+            "entrypoints": {
+              "client": ["dev.safeanchor.SafeAnchorClient"]
+            },
+            "depends": {
+              "fabricloader": ">=0.16.0",
+              "minecraft": "~1.21.11",
+              "java": ">=21",
+              "fabric-api": "*"
+            }
+          }
+          EOF
+          cat > src/main/resources/assets/safeanchor/lang/en_us.json <<'EOF'
+          {
+            "key.category.safeanchor.main": "Safe Anchor",
+            "key.safeanchor.trigger": "Run Safe Anchor"
+          }
+          EOF
+          cat > src/main/resources/assets/safeanchor/lang/de_de.json <<'EOF'
+          {
+            "key.category.safeanchor.main": "Safe Anchor",
+            "key.safeanchor.trigger": "Safe Anchor ausführen"
+          }
+          EOF
+          cat > src/main/java/dev/safeanchor/SafeAnchorClient.java <<'EOF'
+          package dev.safeanchor;
+
+          import com.mojang.blaze3d.platform.InputConstants;
+          import net.fabricmc.api.ClientModInitializer;
+          import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+          import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+          import net.minecraft.client.KeyMapping;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.player.LocalPlayer;
+          import net.minecraft.core.BlockPos;
+          import net.minecraft.core.Direction;
+          import net.minecraft.network.chat.Component;
+          import net.minecraft.resources.Identifier;
+          import net.minecraft.world.InteractionHand;
+          import net.minecraft.world.InteractionResult;
+          import net.minecraft.world.item.BlockItem;
+          import net.minecraft.world.item.ItemStack;
+          import net.minecraft.world.item.Items;
+          import net.minecraft.world.level.Level;
+          import net.minecraft.world.level.block.Blocks;
+          import net.minecraft.world.phys.BlockHitResult;
+          import net.minecraft.world.phys.HitResult;
+          import net.minecraft.world.phys.Vec3;
+          import org.lwjgl.glfw.GLFW;
+
+          import java.util.function.Predicate;
+
+          /**
+           * Safe Anchor per Tastendruck:
+           * 1. Anchor auf den angeschauten Block setzen
+           * 2. Schutzblock (bevorzugt Obsidian) zwischen Anchor und dich setzen
+           * 3. Anchor mit Glowstone aufladen
+           * 4. Anchor mit dem Schutzblock in der Hand zünden (Overworld/End)
+           */
+          public class SafeAnchorClient implements ClientModInitializer {
+              public static final String MOD_ID = "safeanchor";
+
+              /** Ticks Pause zwischen den einzelnen Schritten. */
+              private static final int STEP_DELAY = 2;
+              /** false = nur platzieren + laden, Zünden machst du selbst. */
+              private static final boolean AUTO_DETONATE = true;
+
+              private enum Step { IDLE, PLACE_ANCHOR, PLACE_SHIELD, CHARGE, DETONATE }
+
+              private static KeyMapping triggerKey;
+
+              private static Step step = Step.IDLE;
+              private static int delay;
+              private static int originalSlot;
+              private static int anchorSlot, glowSlot, blockSlot;
+              private static BlockHitResult targetHit;
+              private static BlockPos anchorPos;
+
+              @Override
+              public void onInitializeClient() {
+                  KeyMapping.Category category = KeyMapping.Category.register(
+                          Identifier.fromNamespaceAndPath(MOD_ID, "main"));
+
+                  triggerKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+                          "key.safeanchor.trigger",
+                          InputConstants.Type.KEYSYM,
+                          GLFW.GLFW_KEY_G,
+                          category));
+
+                  ClientTickEvents.END_CLIENT_TICK.register(SafeAnchorClient::tick);
+              }
+
+              private static void tick(Minecraft mc) {
+                  LocalPlayer player = mc.player;
+                  if (player == null || mc.level == null || mc.gameMode == null) {
+                      step = Step.IDLE;
+                      return;
+                  }
+
+                  boolean pressed = false;
+                  while (triggerKey.consumeClick()) pressed = true;
+                  if (pressed && step == Step.IDLE) start(mc, player);
+
+                  if (step == Step.IDLE) return;
+                  if (delay-- > 0) return;
+                  run(mc, player);
+              }
+
+              private static void start(Minecraft mc, LocalPlayer player) {
+                  if (mc.level.dimension() == Level.NETHER) {
+                      msg(player, "Im Nether explodiert der Anchor nicht.");
+                      return;
+                  }
+                  if (player.isShiftKeyDown()) {
+                      msg(player, "Nicht sneaken - sonst wird der Anchor nicht gezündet.");
+                      return;
+                  }
+                  if (player.getOffhandItem().is(Items.GLOWSTONE)) {
+                      msg(player, "Glowstone nicht in der Offhand halten.");
+                      return;
+                  }
+                  if (!(mc.hitResult instanceof BlockHitResult hit) || hit.getType() != HitResult.Type.BLOCK) {
+                      msg(player, "Schau auf einen Block.");
+                      return;
+                  }
+
+                  BlockPos hitPos = hit.getBlockPos();
+                  boolean existingAnchor = mc.level.getBlockState(hitPos).is(Blocks.RESPAWN_ANCHOR);
+                  if (existingAnchor) {
+                      anchorPos = hitPos;
+                  } else {
+                      anchorPos = mc.level.getBlockState(hitPos).canBeReplaced()
+                              ? hitPos : hitPos.relative(hit.getDirection());
+                      if (!mc.level.getBlockState(anchorPos).canBeReplaced()) {
+                          msg(player, "Hier ist kein Platz für den Anchor.");
+                          return;
+                      }
+                  }
+
+                  anchorSlot = findSlot(player, s -> s.is(Items.RESPAWN_ANCHOR));
+                  glowSlot = findSlot(player, s -> s.is(Items.GLOWSTONE));
+                  blockSlot = findSlot(player, s -> s.is(Items.OBSIDIAN));
+                  if (blockSlot < 0) {
+                      blockSlot = findSlot(player, s -> s.getItem() instanceof BlockItem
+                              && !s.is(Items.RESPAWN_ANCHOR) && !s.is(Items.GLOWSTONE));
+                  }
+
+                  if (!existingAnchor && anchorSlot < 0) { msg(player, "Kein Respawn Anchor in der Hotbar."); return; }
+                  if (glowSlot < 0) { msg(player, "Kein Glowstone in der Hotbar."); return; }
+                  if (blockSlot < 0) { msg(player, "Kein Schutzblock in der Hotbar (Obsidian empfohlen)."); return; }
+
+                  targetHit = hit;
+                  originalSlot = player.getInventory().getSelectedSlot();
+                  delay = 0;
+                  step = existingAnchor ? Step.PLACE_SHIELD : Step.PLACE_ANCHOR;
+              }
+
+              private static void run(Minecraft mc, LocalPlayer player) {
+                  switch (step) {
+                      case PLACE_ANCHOR -> {
+                          select(player, anchorSlot);
+                          interact(mc, player, targetHit);
+                          next(Step.PLACE_SHIELD);
+                      }
+                      case PLACE_SHIELD -> {
+                          if (!mc.level.getBlockState(anchorPos).is(Blocks.RESPAWN_ANCHOR)) {
+                              finish(player, "Anchor wurde nicht platziert.");
+                              return;
+                          }
+                          Vec3 center = Vec3.atCenterOf(anchorPos);
+                          Vec3 toPlayer = player.getEyePosition().subtract(center);
+                          Direction dir = Direction.getApproximateNearest(toPlayer.x, toPlayer.y, toPlayer.z);
+                          BlockPos shieldPos = anchorPos.relative(dir);
+                          if (mc.level.getBlockState(shieldPos).canBeReplaced()) {
+                              Vec3 face = center.add(dir.getStepX() * 0.5, dir.getStepY() * 0.5, dir.getStepZ() * 0.5);
+                              select(player, blockSlot);
+                              interact(mc, player, new BlockHitResult(face, dir, anchorPos, false));
+                          }
+                          next(Step.CHARGE);
+                      }
+                      case CHARGE -> {
+                          select(player, glowSlot);
+                          interact(mc, player, new BlockHitResult(Vec3.atCenterOf(anchorPos), Direction.UP, anchorPos, false));
+                          if (AUTO_DETONATE) {
+                              next(Step.DETONATE);
+                          } else {
+                              finish(player, null);
+                          }
+                      }
+                      case DETONATE -> {
+                          // Block in der Hand (kein Glowstone) -> Rechtsklick auf geladenen Anchor = Explosion
+                          select(player, blockSlot);
+                          interact(mc, player, new BlockHitResult(Vec3.atCenterOf(anchorPos), Direction.UP, anchorPos, false));
+                          finish(player, null);
+                      }
+                      default -> step = Step.IDLE;
+                  }
+              }
+
+              private static void next(Step s) {
+                  step = s;
+                  delay = STEP_DELAY;
+              }
+
+              private static void finish(LocalPlayer player, String error) {
+                  select(player, originalSlot);
+                  step = Step.IDLE;
+                  if (error != null) msg(player, error);
+              }
+
+              private static void interact(Minecraft mc, LocalPlayer player, BlockHitResult hit) {
+                  InteractionResult result = mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
+                  if (result.consumesAction()) player.swing(InteractionHand.MAIN_HAND);
+              }
+
+              private static void select(LocalPlayer player, int slot) {
+                  if (player.getInventory().getSelectedSlot() != slot) {
+                      player.getInventory().setSelectedSlot(slot);
+                  }
+              }
+
+              private static int findSlot(LocalPlayer player, Predicate<ItemStack> test) {
+                  for (int i = 0; i < 9; i++) {
+                      if (test.test(player.getInventory().getItem(i))) return i;
+                  }
+                  return -1;
+              }
+
+              private static void msg(LocalPlayer player, String text) {
+                  player.displayClientMessage(Component.literal("[SafeAnchor] " + text), true);
+              }
+          }
+          EOF
+          LOADER=$(curl -s https://meta.fabricmc.net/v2/versions/loader | jq -r '[.[]|select(.stable)][0].version')
+          FAPI=$(curl -s https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/maven-metadata.xml | grep -o '<version>[^<]*+1\.21\.11</version>' | sed 's/<[^>]*>//g' | tail -1)
+          echo "Loader: $LOADER  Fabric API: $FAPI"
+          cat > gradle.properties <<EOF
+          org.gradle.jvmargs=-Xmx2G
+          minecraft_version=1.21.11
+          loader_version=$LOADER
+          fabric_version=$FAPI
+          mod_version=1.0.0
+          maven_group=dev.safeanchor
+          archives_base_name=safe-anchor
+          EOF
+      - name: Bauen
+        run: gradle build --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: safe-anchor-jar
+          path: |
+            build/libs/*.jar
+            !build/libs/*-sources.jar
