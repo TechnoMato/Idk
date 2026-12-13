@@ -21,20 +21,14 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Inspect source zip
-        run: |
-          pwd
-          ls -la
-          unzip -l OpenPrestige-WebDashboard-RShift.zip | head -20
-
       - name: Unpack source
         run: |
-          mkdir -p prestige
-          unzip -q OpenPrestige-WebDashboard-RShift.zip -d prestige
-          ls -la prestige | head -30
+          mkdir -p work
+          unzip -q OpenPrestige-WebDashboard-RShift.zip -d work
+          ls -la work
 
       - name: Build jar
-        working-directory: prestige
+        working-directory: work/openprestige
         run: |
           chmod +x gradlew
           ./gradlew build --no-daemon --console=plain --stacktrace
@@ -44,8 +38,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          ls -la prestige/build/libs
-          JAR=$(ls prestige/build/libs/prestige-*.jar | grep -v sources | head -1)
+          ls -la work/openprestige/build/libs
+          JAR=$(ls work/openprestige/build/libs/prestige-*.jar | grep -v sources | head -1)
           echo "jar: $JAR"
           cp "$JAR" OpenPrestige-0.1.0-mc1.21.11.jar
           gh release upload v0.1.0-mc1.21.11 OpenPrestige-0.1.0-mc1.21.11.jar --clobber
@@ -55,5 +49,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: prestige-jar
-          path: prestige/build/libs/*.jar
+          path: |
+            work/openprestige/build/libs/*.jar
+            !work/openprestige/build/libs/*-sources.jar
           if-no-files-found: warn
