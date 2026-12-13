@@ -11,7 +11,7 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  prestige-jar:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,30 +21,39 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Inspect source zip
+        run: |
+          pwd
+          ls -la
+          unzip -l OpenPrestige-WebDashboard-RShift.zip | head -20
+
       - name: Unpack source
         run: |
-          set -e
           mkdir -p prestige
           unzip -q OpenPrestige-WebDashboard-RShift.zip -d prestige
+          ls -la prestige | head -30
 
       - name: Build jar
         working-directory: prestige
         run: |
-          set -e
           chmod +x gradlew
-          ./gradlew build --no-daemon --console=plain
+          ./gradlew build --no-daemon --console=plain --stacktrace
 
       - name: Attach jar to release
+        if: success()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -e
+          ls -la prestige/build/libs
           JAR=$(ls prestige/build/libs/prestige-*.jar | grep -v sources | head -1)
           echo "jar: $JAR"
           cp "$JAR" OpenPrestige-0.1.0-mc1.21.11.jar
           gh release upload v0.1.0-mc1.21.11 OpenPrestige-0.1.0-mc1.21.11.jar --clobber
 
-      - uses: actions/upload-artifact@v4
+      - name: Keep jar as artifact
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
           name: prestige-jar
-          path: OpenPrestige-0.1.0-mc1.21.11.jar
+          path: prestige/build/libs/*.jar
+          if-no-files-found: warn
