@@ -1,0 +1,59 @@
+name: Build CorzClient jar
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'CorzClient-Mac-LocalGUI-OfflineSource.zip'
+      - '.github/workflows/build-corzclient-jar.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  corz-jar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Unpack source
+        run: |
+          mkdir -p work
+          unzip -q CorzClient-Mac-LocalGUI-OfflineSource.zip -d work
+          ls -la work
+
+      - name: Add missing import
+        working-directory: work/CorzClient-SourcedByDexter
+        run: |
+          sed -i 's|^import com.corz.client.gui.DisabledEnabled;|import com.corz.client.gui.DisabledEnabled;\nimport com.corz.client.gui.MatrixMatricesScreen;|' src/main/java/com/corz/client/CorzClient.java
+
+      - name: Build jar
+        working-directory: work/CorzClient-SourcedByDexter
+        run: |
+          chmod +x gradlew
+          ./gradlew build --no-daemon --console=plain --stacktrace
+
+      - name: Attach jar to release
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ls -la work/CorzClient-SourcedByDexter/build/libs
+          JAR=$(ls work/CorzClient-SourcedByDexter/build/libs/*.jar | grep -v sources | head -1)
+          echo "jar: $JAR"
+          gh release upload corzclient-mac "$JAR" --clobber
+
+      - name: Keep jar as artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: corz-jar
+          path: |
+            work/CorzClient-SourcedByDexter/build/libs/*.jar
+            !work/CorzClient-SourcedByDexter/build/libs/*-sources.jar
+          if-no-files-found: warn
