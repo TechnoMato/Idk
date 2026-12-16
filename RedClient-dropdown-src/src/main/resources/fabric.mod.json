@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "redclient",
+  "version": "${version}",
+  "name": "RedClient",
+  "description": "A clean dark-red client GUI for Minecraft Java 1.21.11.",
+  "authors": ["TechnoMate"],
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "dev.technomato.redclient.RedClientClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.18.0",
+    "minecraft": "1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
