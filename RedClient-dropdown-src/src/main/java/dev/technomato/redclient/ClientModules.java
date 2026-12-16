@@ -1,0 +1,54 @@
+package dev.technomato.redclient;
+
+import net.minecraft.client.MinecraftClient;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+final class ClientModules {
+    static final String TP_KILLAURA = "TP KillAura";
+    static final String CRYSTAL_AURA = "Crystal Aura";
+    static final String AUTO_TOTEM = "Auto Totem";
+
+    private static final Map<String, ClientModule> MODULES = new LinkedHashMap<>();
+
+    static {
+        MODULES.put(TP_KILLAURA, new TpKillAuraModule());
+        MODULES.put(CRYSTAL_AURA, new CrystalAuraModule());
+        MODULES.put(AUTO_TOTEM, new AutoTotemModule());
+    }
+
+    private ClientModules() {
+    }
+
+    static boolean hasModule(String name) {
+        return MODULES.containsKey(name);
+    }
+
+    static boolean isEnabled(String name) {
+        ClientModule module = MODULES.get(name);
+        return module != null && module.isEnabled();
+    }
+
+    static void toggle(String name) {
+        ClientModule module = MODULES.get(name);
+        if (module != null) module.setEnabled(!module.isEnabled());
+    }
+
+    static void tick(MinecraftClient client) {
+        InventoryHelper.tick();
+        boolean inWorld = client != null
+                && client.player != null
+                && client.world != null
+                && client.interactionManager != null;
+        for (ClientModule module : MODULES.values()) {
+            if (!inWorld) {
+                module.resetState();
+            } else if (module.isEnabled()) {
+                module.onTick(client);
+            } else {
+                module.onDisabled(client);
+            }
+        }
+    }
+}
