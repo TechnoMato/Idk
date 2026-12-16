@@ -1,0 +1,36 @@
+name: Update RedClient zip
+
+on:
+  push:
+    paths:
+      - '.redclient-tmp/**'
+      - '.github/workflows/update-redclient-zip.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  update-zip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Patch RedClient source archive
+        run: |
+          rm -rf /tmp/redclient-src
+          unzip -q RedClient-full-update.zip -d /tmp/redclient-src
+          cp .redclient-tmp/RedClientScreen.java /tmp/redclient-src/RedClient-dropdown-src/src/main/java/dev/technomato/redclient/RedClientScreen.java
+          rm -f RedClient-full-update.zip
+          (cd /tmp/redclient-src && zip -D -r -q "$GITHUB_WORKSPACE/RedClient-full-update.zip" RedClient-dropdown-src)
+
+      - name: Commit archive
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add RedClient-full-update.zip
+          if git diff --cached --quiet; then
+            echo "No archive changes"
+          else
+            git commit -m "Move Crystal Aura to AC Off in RedClient archive"
+            git push
+          fi
