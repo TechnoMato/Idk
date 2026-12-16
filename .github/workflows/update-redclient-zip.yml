@@ -1,0 +1,33 @@
+name: Update RedClient zip
+
+on:
+  push:
+    paths:
+      - 'RedClient-dropdown-src/**'
+      - '.github/workflows/update-redclient-zip.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  update-zip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build RedClient source archive
+        run: |
+          rm -f RedClient-full-update.zip
+          zip -D -r -q RedClient-full-update.zip RedClient-dropdown-src
+
+      - name: Commit archive
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add RedClient-full-update.zip
+          if git diff --cached --quiet; then
+            echo "No archive changes"
+          else
+            git commit -m "Update RedClient source archive"
+            git push
+          fi
